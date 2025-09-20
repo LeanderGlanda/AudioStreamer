@@ -13,11 +13,15 @@ import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
+import android.os.Process
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,7 +100,7 @@ class AudioCaptureService : Service() {
         val audioFormat = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(48000)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
             .build()
 
         audioRecord = AudioRecord.Builder()
@@ -111,11 +115,68 @@ class AudioCaptureService : Service() {
             .build()
 
         audioRecord!!.startRecording()
-        audioCaptureThread = thread(start = true) {
+        audioCaptureThread = thread(start = true, isDaemon = true) {
             val outputFile = createAudioFile()
             Log.d(LOG_TAG, "Created file for capture target: ${outputFile.absolutePath}")
-            writeAudioToFile(outputFile)
+            //writeAudioToFile(outputFile)
+            streamAudioOverUDP()
         }
+    }
+
+    private fun streamAudioOverUDP() {
+        val socket = DatagramSocket() // Auto-binds to a free port
+        val targetAddress = InetAddress.getByName("192.168.178.119") // Replace with receiver IP
+        val targetPort = 5004 // Replace with receiver port
+        val capturedAudioSamples = ShortArray(NUM_SAMPLES_PER_READ)
+        val packetBuffer = ByteArray(BUFFER_SIZE_IN_BYTES + 12) // Extra 12 bytes for RTP header (optional)
+
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+
+        socket.trafficClass = 0x18 // IP_TOS for low latency (DSCP CS4/AF41)
+
+        while (!audioCaptureThread.isInterrupted) {
+            audioRecord?.read(capturedAudioSamples, 0, NUM_SAMPLES_PER_READ)
+
+            // Convert to byte array (little-endian PCM)
+            val pcmBytes = capturedAudioSamples.toByteArray()
+
+            // Option 1: Raw UDP (simplest, lowest latency)
+            val udpPacket = DatagramPacket(pcmBytes, pcmBytes.size, targetAddress, targetPort)
+            socket.send(udpPacket)
+
+            // Option 2: RTP-wrapped (compatible with FFmpeg/GStreamer)
+            //addRtpHeader(packetBuffer, pcmBytes) // See helper function below
+            //val rtpPacket = DatagramPacket(packetBuffer, packetBuffer.size, targetAddress, targetPort)
+            //socket.send(rtpPacket)
+        }
+        socket.close()
+    }
+
+    private var sequenceNumber = 0;
+    private var timestamp = 0
+
+    private fun addRtpHeader(destination: ByteArray, pcmData: ByteArray) {
+        // RTP header (12 bytes): Version(2), Padding(1), Extension(1), CSRC Count(4),
+        // Marker(1), Payload Type(7), Sequence Number(16), Timestamp(32), SSRC(32)
+        destination[0] = 0x80.toByte() // Version 2, no padding/extensions/CSRC
+        destination[1] = 96.toByte()   // Payload type 96 (dynamic for PCM)
+        // Sequence number (big-endian, increment per packet)
+        destination[2] = (sequenceNumber shr 8).toByte()
+        destination[3] = sequenceNumber.and(0xFF).toByte()
+        sequenceNumber++
+        // Timestamp (increment by NUM_SAMPLES_PER_READ per packet)
+        timestamp += NUM_SAMPLES_PER_READ
+        destination[4] = (timestamp shr 24).toByte()
+        destination[5] = (timestamp shr 16).toByte()
+        destination[6] = (timestamp shr 8).toByte()
+        destination[7] = timestamp.and(0xFF).toByte()
+        // SSRC (randomly generated, e.g., hash of IP/port)
+        destination[8] = 0x12.toByte()
+        destination[9] = 0x34.toByte()
+        destination[10] = 0x56.toByte()
+        destination[11] = 0x78.toByte()
+        // Copy PCM data after header
+        System.arraycopy(pcmData, 0, destination, 12, pcmData.size)
     }
 
     private fun createAudioFile(): File {
@@ -154,6 +215,23 @@ class AudioCaptureService : Service() {
     private fun stopAudioCapture() {
         requireNotNull(mediaProjection) { "Tried to stop audio capture, but there was no ongoing capture in place!" }
 
+        val socket = DatagramSocket() // Auto-binds to a free port
+        val targetAddress = InetAddress.getByName("192.168.178.119") // Replace with receiver IP
+        val targetPort = 5004 // Replace with receiver port
+        try {
+            // Send an empty RTP packet with Marker bit (bit 0 of byte 1)
+            val endPacket = ByteArray(12) // RTP header only
+            endPacket[0] = 0x80.toByte() // Version 2
+            endPacket[1] = (96 or 0x80).toByte() // Payload type 96 + Marker bit
+            // Sequence number/timestamp/SSRC can be arbitrary
+            val udpPacket = DatagramPacket(endPacket, endPacket.size, targetAddress, targetPort)
+            socket.send(udpPacket)
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, "Failed to send end-of-stream packet", e)
+        } finally {
+            socket.close()
+        }
+
         audioCaptureThread.interrupt()
         audioCaptureThread.join()
 
@@ -184,8 +262,8 @@ class AudioCaptureService : Service() {
         private const val SERVICE_ID = 123
         private const val NOTIFICATION_CHANNEL_ID = "AudioCapture channel"
 
-        private const val NUM_SAMPLES_PER_READ = 1024
-        private const val BYTES_PER_SAMPLE = 2 // 2 bytes since we hardcoded the PCM 16-bit format
+        private const val NUM_SAMPLES_PER_READ = 256
+        private const val BYTES_PER_SAMPLE = 4 // 2 bytes since we hardcoded the PCM 16-bit format
         private const val BUFFER_SIZE_IN_BYTES = NUM_SAMPLES_PER_READ * BYTES_PER_SAMPLE
 
         const val ACTION_START = "AudioCaptureService:Start"
