@@ -1,7 +1,6 @@
 package at.wollersberger.audiostreamer
 
 import android.Manifest
-import android.R
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,23 +12,12 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
-import at.wollersberger.audiostreamer.MainActivity.Companion.EXTRA_RESULT_CODE
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetSocketAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,22 +63,23 @@ class AudioCaptureService : Service() {
         return if (intent != null) {
             when (intent.action) {
                 ACTION_START -> {
+                    @Suppress("DEPRECATION")
                     mediaProjection =
                         mediaProjectionManager.getMediaProjection(
                             Activity.RESULT_OK,
                             intent.getParcelableExtra(EXTRA_RESULT_DATA)!!
                         ) as MediaProjection
                     startAudioCapture()
-                    Service.START_STICKY
+                    START_STICKY
                 }
                 ACTION_STOP -> {
                     stopAudioCapture()
-                    Service.START_NOT_STICKY
+                    START_NOT_STICKY
                 }
                 else -> throw IllegalArgumentException("Unexpected action received: ${intent.action}")
             }
         } else {
-            Service.START_NOT_STICKY
+            START_NOT_STICKY
         }
     }
 
@@ -174,18 +163,6 @@ class AudioCaptureService : Service() {
 
         mediaProjection!!.stop()
         stopSelf()
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "capture"
-        val channel =
-            NotificationChannel(channelId, "Audio Capture", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        val notif = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Capturing system audio")
-            .setSmallIcon(R.drawable.ic_btn_speak_now)
-            .build()
-        startForeground(1, notif)
     }
 
     override fun onBind(p0: Intent?): IBinder? = null

@@ -1,7 +1,6 @@
 package at.wollersberger.audiostreamer
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
@@ -30,7 +29,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
         setContent {
             AudioStreamerTheme {
@@ -61,6 +60,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { isGranted ->
+                    if (isGranted) {
+                        Toast.makeText(
+                            this,
+                            "Permissions granted. Press start again.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Permissions denied.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -74,7 +91,7 @@ class MainActivity : ComponentActivity() {
                                 val intent = projectionManager.createScreenCaptureIntent()
                                 captureLauncher.launch(intent)
                             } else {
-                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), RECORD_AUDIO_REQUEST_CODE)
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         },
                         enabled = !isCapturing
@@ -105,32 +122,8 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        if (requestCode == RECORD_AUDIO_REQUEST_CODE) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(
-                    this,
-                    "Permissions granted. Press start again.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Permissions denied.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-    }
-
     companion object {
         const val EXTRA_RESULT_CODE = "extra_result_code"
-        private const val RECORD_AUDIO_REQUEST_CODE = 42
     }
 }
 
