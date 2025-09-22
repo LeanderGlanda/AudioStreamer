@@ -8,15 +8,19 @@ import android.app.Service
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager.ADJUST_LOWER
+import android.media.AudioManager.ADJUST_RAISE
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.os.Process
+import android.support.v4.media.session.MediaSessionCompat
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
+import androidx.media.VolumeProviderCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -35,6 +39,10 @@ class AudioCaptureService : Service() {
     private lateinit var audioCaptureThread: Thread
     private var audioRecord: AudioRecord? = null
 
+    private var currentVolume: Float = 1.0f // Default: 100% volume
+    private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var volumeProvider: VolumeProviderCompat
+
     override fun onCreate() {
         super.onCreate()
         mediaProjectionManager = getSystemService(MediaProjectionManager::class.java)
@@ -49,6 +57,30 @@ class AudioCaptureService : Service() {
             .build()
 
         startForeground(SERVICE_ID, notification)
+
+        mediaSession = MediaSessionCompat(this, "AudioStreamer")
+        mediaSession.setFlags(MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS or MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS)
+
+        volumeProvider = object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100,
+            (currentVolume*100).toInt()
+        ) {
+            override fun onAdjustVolume(direction: Int) {
+                val newVolume = when (direction) {
+                    ADJUST_RAISE -> (currentVolume * 100 + 5).coerceAtMost(100)
+                    ADJUST_LOWER -> (currentVolume * 100 - 5).coerceAtLeast(0)
+                    else -> currentVolume * 100
+                }
+                setVolume(newVolume / 100f)
+            }
+
+            override fun onSetVolumeTo(volume: Int) {
+                setVolume(volume / 100f)
+            }
+        }
+        mediaSession.setPlaybackToRemote(volumeProvider)
+        mediaSession.isActive = true
+
+
     }
 
     private fun createNotificationChannel() {
@@ -123,6 +155,14 @@ class AudioCaptureService : Service() {
         }
     }
 
+    fun setVolume(volume: Float) {
+        currentVolume = volume.coerceIn(0f, 1f) // Clamp between 0 and 1
+
+        if (::volumeProvider.isInitialized) { // Check if volumeProvider has been initialized
+            volumeProvider.currentVolume = (currentVolume * 100).toInt()
+        }
+    }
+
     private fun streamAudioOverUDP() {
         val socket = DatagramSocket() // Auto-binds to a free port
         val targetAddress = InetAddress.getByName("192.168.178.119") // Replace with receiver IP
@@ -136,6 +176,10 @@ class AudioCaptureService : Service() {
 
         while (!audioCaptureThread.isInterrupted) {
             audioRecord?.read(capturedAudioSamples, 0, NUM_SAMPLES_PER_READ)
+
+            for (i in 0 until NUM_SAMPLES_PER_READ) {
+                capturedAudioSamples[i] = (capturedAudioSamples[i] * currentVolume).toInt().toShort()
+            }
 
             // Convert to byte array (little-endian PCM)
             val pcmBytes = capturedAudioSamples.toByteArray()
@@ -231,6 +275,8 @@ class AudioCaptureService : Service() {
         } finally {
             socket.close()
         }
+
+        mediaSession.release()
 
         audioCaptureThread.interrupt()
         audioCaptureThread.join()
